@@ -1,0 +1,12 @@
+---
+description: Commit text stays under the GitHub account and never names the editor
+alwaysApply: true
+---
+
+# Commit names
+
+Write each commit as the logged-in GitHub account. On this repo that account is `mohanbutani`, with email `155065149+mohanbutani@users.noreply.github.com`. Set that for the one commit with `git -c`. Do not change git config.
+
+The subject is one short sentence about why the change was made.
+
+The subject and the body must not contain `Cursor`, `cursoragent`, or a `Co-authored-by` line. If a commit is created with that trailer, remove the trailer before pushing.
