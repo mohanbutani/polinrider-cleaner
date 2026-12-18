@@ -73,6 +73,18 @@ Close Cursor and VS Code, including the tray icons, before this command. A runni
 powershell -ExecutionPolicy Bypass -File .\polinrider-pc.ps1 -Path C:\
 ```
 
+Add `-BlockServers` to also list Windows Firewall rules that block the known PolinRider servers. Run it from an administrator terminal. Rules that already exist are left alone.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\polinrider-pc.ps1 -Path C:\ -BlockServers
+```
+
+Add `-ReportFile <path>` to save everything shown on screen to a text file, for sharing. The file keeps the list, the result, and what was stopped or repaired. Command lines are cut to 80 characters on screen and in the file. Check the file before you share it.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\polinrider-pc.ps1 -Path C:\ -ReportFile .\reports\pc-scan.txt
+```
+
 ### Scan every GitHub repo
 
 This checks every repo the signed-in account can push to.
@@ -182,13 +194,22 @@ pwsh -File ~/polinrider-cleaner/polinrider-repo.ps1
 
 `node_modules` is not walked. Inside each of those folders, the only file checked is `npm/bin/npm-cli.js`.
 
+The running dropper and the `.node_modules` folder in your home folder are checked on every run, whatever `-Path` is.
+
 | File | What YES does |
 | --- | --- |
+| A running `node` that runs `.npm-ws-runner.js`, whose id is in `.npm-ws.pid`, or that is connected to a PolinRider server | Stops it first, so it cannot write the files back |
+| `.node_modules` in your home folder, when it has `.npm-ws-runner.js`, `.npm-ws.json`, `.npm-ws.pid`, or `.npm-ws.log` | Moves the whole folder into `polinrider-manual-quarantine` |
 | `main.js` | Writes the clean copy back when `main.js.inz.orig` beside it still matches |
 | `main.inz.cjs`, `.npm-ws-runner.js`, `.npm-ws.json` | Moves the file into `polinrider-manual-quarantine` in your home folder |
 | `npm/bin/npm-cli.js` | Removes the added `NPM_WS_SHIM` block and leaves the original npm line |
 | `initiate` | Moves it when it is the known dropper |
 | `package.json` | Removes a script hook that starts with `node api.js`, `node init`, or `node initiate` |
+| `eslint`, `tailwind`, `postcss`, `next`, `vite` `.config.js` / `.mjs` / `.cjs` / `.ts` / `.mts` / `.cts` | Cuts the code hidden after a long run of tabs on the last line |
+| Build caches (`.next`, `.nuxt`, `.turbo`, `.svelte-kit`, `.parcel-cache`, `.angular`, `node_modules/.cache`, `node_modules/.vite`) of a project that had the payload, or that hold a compiled copy of it | Deletes the cache folder. The project rebuilds it on its next run. `dist`, `build`, and `out` are listed only. Rebuild them before you run or deploy |
+| Other `.js`, `.mjs`, `.cjs`, `.json`, `.cmd`, `.bat`, `.vbs`, `.sh` files that name a PolinRider server or the payload key | Lists them and leaves them as they are. Check those by hand |
+| A startup entry, Startup folder item, or scheduled task that runs `.npm-ws-runner.js` or something in `.node_modules` (Windows) | Lists it and leaves it as it is. Remove it by hand, or the dropper starts again after a restart |
+| Firewall rules, with `-BlockServers` | Adds `Block PolinRider <address> Outbound` and `Inbound` for each known server that has no rule yet |
 
 Leave the quarantine folder where it is. Do not copy those files back.
 
@@ -242,6 +263,7 @@ The check looks at the latest commit on each branch. A branch is cleaned only wh
 - a `package.json` script that starts with `node api.js`, `node init`, or `node initiate`
 - a PostCSS file with the known loader
 - a JavaScript or TypeScript file whose last line is the long payload
+- a config file (`eslint`, `tailwind`, `postcss`, `next`, `vite`) whose last line hides code after a long run of tabs or spaces, or a JavaScript file that contains the payload key
 - an auth hook that reads `AUTH_API_KEY`, or a committed `AUTH_API_KEY=` line
 - `.vscode/eslint` together with `eslint-check.cmd`, `eslint-check.sh`, and a `tasks.json` that runs them when the folder opens
 - these names in `.gitignore`: `temp_auto_push.bat`, `temp_interactive_push.bat`, `branch_structure.json`, `config.bat`

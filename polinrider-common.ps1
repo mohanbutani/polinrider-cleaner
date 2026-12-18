@@ -18,6 +18,10 @@ function Write-Fact([string]$label, [string]$value) {
 $script:PolinRiderPcHook = 'node (api\.js|init(iate)?) &&'
 # GitHub package.json: node api.js, or node init / node initiate before &&.
 $script:PolinRiderRepoHook = 'node api\.js|node init(iate)? &&'
+# XOR key in the config-file payload and in .npm-ws-runner.js.
+$script:PolinRiderXorKey = 'q4FZkxX{!h,Sr3=@'
+# Servers the droppers download from.
+$script:PolinRiderServers = @('95.135.181.84', '95.135.181.103')
 
 function Get-PolinRiderHome {
   if ($env:USERPROFILE) { return $env:USERPROFILE }
@@ -78,6 +82,25 @@ function Test-UnderPath([string]$root, [string]$dir) {
 function Remove-NodeStartHook([string]$text) {
   if (-not $text) { return $text }
   return $text.Replace('node api.js && ', '').Replace('node initiate && ', '').Replace('node init && ', '')
+}
+
+# Config files: the payload sits on the last line after the real code, pushed out of view by
+# a long run of tabs or spaces. A clean file never has 100 blanks in a row followed by more code.
+# The repo cleaner also runs this on every .js/.ts file, so the part after the blanks must also
+# look like code that runs something. A long blank run alone in a minified file is left alone.
+function Remove-HiddenTail([string]$raw) {
+  if (-not $raw) { return $null }
+  $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+  $lines = [regex]::Split($raw, '\r?\n')
+  $i = $lines.Length - 1
+  while ($i -ge 0 -and $lines[$i].Trim() -eq '') { $i-- }
+  if ($i -lt 0 -or $lines[$i].Length -le 1500) { return $null }
+  $m = [regex]::Match($lines[$i], '\S([ \t]{100,})\S')
+  if (-not $m.Success) { return $null }
+  $tail = $lines[$i].Substring($m.Groups[1].Index)
+  if ($tail -notmatch 'Function\(|eval\(|require\(|global\[|atob\(|child_process' -and -not $tail.Contains($script:PolinRiderXorKey)) { return $null }
+  $lines[$i] = $lines[$i].Substring(0, $m.Groups[1].Index)
+  return ($lines -join $nl)
 }
 
 function Get-TextWithoutNpmShim([string]$text) {

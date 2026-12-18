@@ -73,6 +73,7 @@ function Test-TextHasJsPayload([string]$c) {
   if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines = $lines[0..($lines.Count - 2)] }
   $last = if ($lines.Count -gt 0) { $lines[$lines.Count - 1] } else { '' }
   if ($last -and $last.Length -gt 1500 -and $last -match '^(};|];)') { return $true }
+  if (Remove-HiddenTail $c) { return $true }
   return $false
 }
 
@@ -83,6 +84,8 @@ function Repair-JsPayloadText([string]$raw) {
       return ($raw.Substring(0, $mark.Index).TrimEnd() + "`n")
     }
   }
+  $untailed = Remove-HiddenTail $raw
+  if ($untailed) { return $untailed }
   $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
   $parts = [regex]::Split($raw, '\r?\n')
   $endEmpty = ($parts.Length -gt 0 -and $parts[$parts.Length - 1] -eq '')
@@ -243,9 +246,9 @@ function Test-RefInfected([string]$ref) {
     $c = git show "${ref}:${p}" 2>$null | Out-String
     if ($c -match '(?m)^AUTH_API_KEY=') { return $true }
   }
-  git grep -F -q -e $AuthHookText -e "function spin(" -e "splitLane" $ref -- "*.js" "*.mjs" "*.cjs" "*.ts" "*.tsx" 2>$null
+  git grep -F -q -e $AuthHookText -e "function spin(" -e "splitLane" -e $script:PolinRiderXorKey $ref -- "*.js" "*.mjs" "*.cjs" "*.ts" "*.tsx" 2>$null
   if (Git-Ok) { return $true }
-  $cfgFiles = @($files | Where-Object { $_ -match '(^|/)(eslint|tailwind|postcss)\.config\.(mjs|js|cjs)$' })
+  $cfgFiles = @($files | Where-Object { $_ -match '(^|/)(eslint|tailwind|postcss|next|vite)\.config\.(mjs|js|cjs)$' })
   foreach ($p in $cfgFiles) {
     $c = git show "${ref}:${p}" 2>$null | Out-String
     if (Test-TextHasJsPayload $c) { return $true }
