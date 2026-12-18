@@ -80,7 +80,7 @@ $NpmStub = "#!/usr/bin/env node`r`nrequire('../lib/cli.js')(process)`r`n"
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $ConfigName = '^(eslint|tailwind|postcss|next|vite)\.config\.(mjs|js|cjs|ts|mts|cts)$'
 # Build caches that the tools always rebuild. dist, build, and out are reported only, because some projects commit them.
-$CacheNames = @('.next', '.nuxt', '.turbo', '.svelte-kit', '.parcel-cache', '.angular')
+$CacheNames = @('.next', '.nuxt', '.output', '.turbo', '.svelte-kit', '.parcel-cache', '.angular', '.astro', '.cache')
 $ScriptExt = '^\.(js|mjs|cjs|json|cmd|bat|vbs|sh)$'
 $DropDir = Join-Path (Get-PolinRiderHome) '.node_modules'
 $DropMarks = @('.npm-ws-runner.js', '.npm-ws.json', '.npm-ws.pid', '.npm-ws.log')
@@ -255,8 +255,16 @@ $rows = @()
 foreach ($scanRoot in $ScanPaths) {
   Write-Dim "Scanning $scanRoot ..."
   $wanted = @(Get-WantedFiles $scanRoot)
-  Write-Host ("`r  {0} possible files found under {1}                              " -f $wanted.Count, $scanRoot) -ForegroundColor DarkGray
+  Write-Host ("`r  {0:N0} possible files found under {1}                              " -f $wanted.Count, $scanRoot) -ForegroundColor DarkGray
+  $checked = 0
+  $checkClock = [Diagnostics.Stopwatch]::StartNew()
+  $checkShown = -500
 foreach ($file in $wanted) {
+  $checked++
+  if ($checkClock.ElapsedMilliseconds - $checkShown -ge 500) {
+    $checkShown = $checkClock.ElapsedMilliseconds
+    Write-Host -NoNewline ("`r  Checking files: {0:N0} / {1:N0}   " -f $checked, $wanted.Count) -ForegroundColor DarkGray
+  }
   $name = [IO.Path]::GetFileName($file)
   if ($name -eq 'main.js') {
     $text = Read-Text $file
@@ -308,13 +316,21 @@ foreach ($file in $wanted) {
     $rows += [pscustomobject]@{ File = $file; Kind = 'script file'; Do = 'none'; Orig = ''; Status = 'left'; Line = 'Detected. Left as it is. It names a PolinRider server or the payload key. Open it and check by hand.'; Where = '' }
   }
 }
+  if ($wanted.Count -gt 0) {
+    Write-Host ("`r  Checked {0:N0} files under {1}                              " -f $wanted.Count, $scanRoot) -ForegroundColor DarkGray
+  }
 }
 
 # A project that had the payload keeps a compiled copy in its build cache, and its next run starts the dropper again.
 function Get-CacheDirOf([string]$file) {
   $parts = $file -split '[\\/]'
   for ($i = 1; $i -lt $parts.Count - 1; $i++) {
-    if ($CacheNames -contains $parts[$i]) { return ($parts[0..$i] -join [IO.Path]::DirectorySeparatorChar) }
+    if ($CacheNames -contains $parts[$i]) {
+      # Only a cache folder that sits directly in a project folder counts. A home-folder ~/.cache does not.
+      $cacheDir = ($parts[0..$i] -join [IO.Path]::DirectorySeparatorChar)
+      $owner = [IO.Path]::GetDirectoryName($cacheDir)
+      if ($owner -and (Test-Path -LiteralPath (Join-Path $owner 'package.json') -PathType Leaf)) { return $cacheDir }
+    }
   }
   return $null
 }
@@ -598,6 +614,9 @@ if ($failed -gt 0 -or $left -gt 0) {
 }
 if ($stoppedAny) {
   Write-Dim 'A running dropper was stopped. Reboot and run this scan once more to confirm it does not come back.'
+}
+if ($projects.Count -gt 0) {
+  Write-Dim 'Build output is checked only in the standard folders: dist, build, out. Custom output folders (for example tsconfig outDir or Vite build.outDir) are not checked. Check them by hand.'
 }
 if (-not $ScannedAll) {
   Write-Dim 'Only the chosen path was scanned. Run again with -AllDrives to check every local drive.'
