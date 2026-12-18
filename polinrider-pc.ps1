@@ -357,7 +357,6 @@ foreach ($row in $rows) {
     if ($root) { $projects[$root] = $true }
   }
 }
-$builtRows = @()
 foreach ($root in $projects.Keys) {
   $caches = @($CacheNames | ForEach-Object { Join-Path $root $_ }) + @('.cache', '.vite' | ForEach-Object { Join-Path (Join-Path $root 'node_modules') $_ })
   foreach ($cache in $caches) {
@@ -365,9 +364,7 @@ foreach ($root in $projects.Keys) {
   }
   foreach ($name in @('dist', 'build', 'out')) {
     $built = Join-Path $root $name
-    if (Test-Path -LiteralPath $built -PathType Container) {
-      $builtRows += [pscustomobject]@{ File = $built; Kind = 'built output'; Do = 'none'; Orig = ''; Status = 'left'; Line = 'Left as it is. Built while the project had the payload. Rebuild it before you run or deploy it.'; Where = '' }
-    }
+    if ((Test-Path -LiteralPath $built -PathType Container) -and -not $purge.Contains($built)) { $purge[$built] = 'built output of a project that had the payload' }
   }
 }
 $purgeKeys = @($purge.Keys | Where-Object { -not (Test-UnderPath $Quarantine $_) -and -not (Test-UnderPath $PSScriptRoot $_) })
@@ -377,7 +374,6 @@ if ($purgeKeys.Count -gt 0) {
     $rows += [pscustomobject]@{ File = $cache; Kind = $purge[$cache]; Do = 'purge'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
   }
 }
-$rows += $builtRows
 
 Write-Dim 'Checking running processes and startup entries...'
 $front = @()
@@ -475,7 +471,7 @@ foreach ($row in $rows) {
       'unshim'  { 'On YES: removes the added npm shim.' }
       'scripts' { 'On YES: removes the malicious hook from package.json scripts.' }
       'untail'  { 'On YES: trims the hidden payload from the end of the file.' }
-      'purge'   { 'On YES: deletes this build cache. The project rebuilds it on its next run.' }
+      'purge'   { if ($row.Kind -like 'built output*') { 'On YES: deletes this build output. Rebuild it before you run or deploy.' } else { 'On YES: deletes this build cache. The project rebuilds it on its next run.' } }
       'block'   { 'On YES: adds a Windows Firewall block rule.' }
       default   { '' }
     }
@@ -572,7 +568,7 @@ foreach ($row in $rows) {
       Remove-Item -LiteralPath $row.File -Recurse -Force -ErrorAction Stop
       if (Test-Path -LiteralPath $row.File) { throw 'the folder is still there' }
       $row.Status = 'repaired'
-      $row.Line = 'Deleted. The project rebuilds it on its next run.'
+      $row.Line = if ($row.Kind -like 'built output*') { 'Deleted. Rebuild it before you run or deploy.' } else { 'Deleted. The project rebuilds it on its next run.' }
     } elseif ($row.Do -eq 'untail') {
       $text = Read-Text $row.File
       $new = Remove-HiddenTail $text
@@ -616,7 +612,7 @@ if ($stoppedAny) {
   Write-Dim 'A running dropper was stopped. Reboot and run this scan once more to confirm it does not come back.'
 }
 if ($projects.Count -gt 0) {
-  Write-Dim 'Build output is checked only in the standard folders: dist, build, out. Custom output folders (for example tsconfig outDir or Vite build.outDir) are not checked. Check them by hand.'
+  Write-Dim 'Only the standard output folders dist, build, and out are deleted. Custom output folders (for example tsconfig outDir or Vite build.outDir) are not checked. Check them by hand.'
 }
 if (-not $ScannedAll) {
   Write-Dim 'Only the chosen path was scanned. Run again with -AllDrives to check every local drive.'
