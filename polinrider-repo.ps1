@@ -63,7 +63,9 @@ function Save-RunNote([string]$kind, [string[]]$ok, [string[]]$skip, [string[]]$
     detail = @($script:DetailLog)
   }
   $json = $row | ConvertTo-Json -Compress -Depth 4
-  [IO.File]::AppendAllText($path, $json + "`n")
+  if (-not (Add-FileLine $path $json)) {
+    Write-Warn "Could not save this repo's branch list to the run report (the file stayed locked): $path"
+  }
 }
 
 function Test-TextHasJsPayload([string]$c) {

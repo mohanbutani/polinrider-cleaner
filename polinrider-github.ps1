@@ -282,7 +282,9 @@ function Add-ReportRow([string]$repo, [string]$kind, [string]$note) {
     note = $note
   }
   $json = $row | ConvertTo-Json -Compress -Depth 4
-  [IO.File]::AppendAllText($reportPath, $json + "`n")
+  if (-not (Add-FileLine $reportPath $json)) {
+    Write-Warn "Could not save the report line for $repo (the file stayed locked): $reportPath"
+  }
 }
 
 $summary = @()
@@ -386,7 +388,7 @@ foreach ($s in $summary) {
   if ($s.Status -eq 'CLEAN') { Add-ReportRow $s.Repo 'clean' '' }
   elseif ($s.Status -like 'OK*') { Add-ReportRow $s.Repo 'applied' '' }
   elseif ($s.Status -like 'INFECTED - fetch*') { Add-ReportRow $s.Repo 'infected' 'fetch failed, not cleaned' }
-  elseif ($s.Status -like 'INFECTED*') { Add-ReportRow $s.Repo 'infected' 'check only' }
+  elseif ($s.Status -like 'INFECTED*') { Add-ReportRow $s.Repo 'infected' 'branch list was not saved. Run the scan again for this repo' }
   elseif ($s.Status -like 'CHECKED OLD*') { Add-ReportRow $s.Repo 'clean' 'fetch failed, checked the copy on disk' }
   elseif ($s.Status -like 'CLONE*') { Add-ReportRow $s.Repo 'failed' 'could not clone' }
   else { Add-ReportRow $s.Repo 'failed' $s.Status }
@@ -531,6 +533,11 @@ foreach ($s in $summary) {
   if ($names.Count -eq 0) { continue }
   if (-not $dirByRepo.ContainsKey($s.Repo)) { continue }
   $pending += [pscustomobject]@{ Repo = $s.Repo; Dir = $dirByRepo[$s.Repo]; Names = $names }
+}
+$unlisted = @($summary | Where-Object { $_.Status -like 'INFECTED*' -and -not (@($pending | Where-Object Repo -eq $_.Repo).Count) } | ForEach-Object { $_.Repo })
+if ($unlisted.Count -gt 0) {
+  Write-Host ''
+  Write-Bad ("Infected, but missing from the list below: {0}. Their branch list was not saved. Run the scan again for these repos." -f ($unlisted -join ', '))
 }
 if ($pending.Count -gt 0) {
   $branchTotal = 0

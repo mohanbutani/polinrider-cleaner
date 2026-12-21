@@ -70,6 +70,19 @@ function Test-FontDump([string]$full) {
   return $full -match '[\\/]public[\\/]fonts[\\/]fa-(brands|regular|solid)-'
 }
 
+# Antivirus and indexers hold a new file open for a moment, so one failed write is retried for about 5 seconds.
+function Add-FileLine([string]$path, [string]$line) {
+  for ($try = 1; $try -le 20; $try++) {
+    try {
+      [IO.File]::AppendAllText($path, $line + "`n")
+      return $true
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  return $false
+}
+
 function Test-UnderPath([string]$root, [string]$dir) {
   if (-not $root -or -not $dir) { return $false }
   $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\', '/')
