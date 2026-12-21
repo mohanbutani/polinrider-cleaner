@@ -28,6 +28,8 @@ function Get-LocalScanRoots {
     $roots = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName })
     if ($roots.Count -gt 0) { return $roots }
   }
+  $linuxRoots = @((Get-PolinRiderHome), '/var/www', '/srv', '/opt') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+  if ($linuxRoots.Count -gt 0) { return @($linuxRoots) }
   return @((Get-PolinRiderHome))
 }
 
@@ -96,6 +98,7 @@ $skipDir = @{
 }
 
 function Test-SkipDir([string]$dir) {
+  if (-not $OnWindows -and $dir.TrimEnd('/') -in @('/proc', '/sys', '/dev', '/run')) { return $true }
   $name = [IO.Path]::GetFileName($dir.TrimEnd('\', '/'))
   if ($skipDir.ContainsKey($name)) { return $true }
   if ($name -like 'polinrider-quarantine*') { return $true }
@@ -208,11 +211,20 @@ function Test-HasServer([string]$text) {
 }
 
 function Get-AllProcesses {
-  if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+  if ($OnWindows -and (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)) {
     try {
       return @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
         [pscustomobject]@{ Id = [int]$_.ProcessId; Name = $_.Name; Cmd = "$($_.CommandLine)" } })
     } catch { }
+  }
+  if (-not $OnWindows -and (Get-Command ps -ErrorAction SilentlyContinue)) {
+    $out = @()
+    foreach ($line in @(& ps -eo pid=,comm=,args= 2>$null)) {
+      if ("$line" -match '^\s*(\d+)\s+(\S+)\s+(.*)$') {
+        $out += [pscustomobject]@{ Id = [int]$Matches[1]; Name = $Matches[2]; Cmd = $Matches[3] }
+      }
+    }
+    if ($out.Count -gt 0) { return $out }
   }
   return @(Get-Process | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Name = $_.ProcessName; Cmd = "$($_.CommandLine)" } })
 }
@@ -236,6 +248,15 @@ function Get-DropperProcesses {
     Get-NetTCPConnection -ErrorAction SilentlyContinue |
       Where-Object { $script:PolinRiderServers -contains $_.RemoteAddress -and $_.OwningProcess -gt 4 } |
       ForEach-Object { if (-not $why.ContainsKey([int]$_.OwningProcess)) { $why[[int]$_.OwningProcess] = 'connected to a known PolinRider server' } }
+  } elseif (-not $OnWindows -and (Get-Command ss -ErrorAction SilentlyContinue)) {
+    foreach ($line in @(& ss -tunp 2>$null)) {
+      $s = "$line"
+      if (-not (Test-HasServer $s)) { continue }
+      foreach ($m in [regex]::Matches($s, 'pid=(\d+)')) {
+        $n = [int]$m.Groups[1].Value
+        if ($n -gt 1 -and -not $why.ContainsKey($n)) { $why[$n] = 'connected to a known PolinRider server' }
+      }
+    }
   }
   foreach ($id in $why.Keys) {
     $p = $all | Where-Object { $_.Id -eq $id } | Select-Object -First 1
@@ -244,7 +265,10 @@ function Get-DropperProcesses {
 }
 
 function Test-IsAdmin {
-  if (-not $OnWindows) { return $false }
+  if (-not $OnWindows) {
+    if (Get-Command id -ErrorAction SilentlyContinue) { return ((& id -u 2>$null) + '').Trim() -eq '0' }
+    return $false
+  }
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
   return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
@@ -422,12 +446,51 @@ if ($OnWindows) {
       }
     }
   }
+} else {
+  $persistRe = 'npm-ws|\.node_modules[\\/]'
+  $persistLine = 'Detected. Left as it is. It starts the dropper. Remove it by hand.'
+  if (Get-Command crontab -ErrorAction SilentlyContinue) {
+    foreach ($line in @(& crontab -l 2>$null)) {
+      if ("$line" -notmatch '^\s*#' -and "$line" -match $persistRe) {
+        $front += [pscustomobject]@{ File = 'user crontab'; Kind = 'cron job'; Do = 'none'; Orig = ''; Status = 'left'; Line = $persistLine; Where = (Format-CmdPreview "$line") }
+      }
+    }
+  }
+  $linuxPersistFiles = @('/etc/crontab') +
+    @(Get-ChildItem -LiteralPath '/etc/cron.d' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) +
+    @(Get-ChildItem -LiteralPath '/etc/systemd/system' -Filter '*.service' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) +
+    @('.bashrc', '.profile', '.bash_profile', '.zshrc' | ForEach-Object { Join-Path (Get-PolinRiderHome) $_ })
+  foreach ($pf in $linuxPersistFiles) {
+    if (-not $pf -or -not (Test-Path -LiteralPath $pf -PathType Leaf)) { continue }
+    $pt = Read-Text $pf
+    if ($pt -and $pt -match $persistRe) {
+      $front += [pscustomobject]@{ File = $pf; Kind = 'startup or cron file'; Do = 'none'; Orig = ''; Status = 'left'; Line = $persistLine; Where = '' }
+    }
+  }
 }
 $rows = @($front) + @($rows)
 
 if ($BlockServers) {
   if (-not $OnWindows) {
-    Write-Warn '-BlockServers only works on Windows. Skipped.'
+    if (-not (Get-Command ufw -ErrorAction SilentlyContinue)) {
+      Write-Warn '-BlockServers on Linux needs ufw. Skipped.'
+    } else {
+      $admin = Test-IsAdmin
+      $ufwOut = if ($admin) { (& ufw status 2>$null | Out-String) } else { '' }
+      $serverNo = 0
+      foreach ($ip in $script:PolinRiderServers) {
+        $serverNo++
+        foreach ($dirName in @('Outbound', 'Inbound')) {
+          $label = "ufw rule: block known PolinRider server $serverNo, $dirName"
+          if ($ufwOut -and $ufwOut.Contains($ip) -and (($dirName -eq 'Outbound' -and $ufwOut -match "DENY OUT.*$([regex]::Escape($ip))|$([regex]::Escape($ip)).*DENY OUT") -or ($dirName -eq 'Inbound' -and $ufwOut -match "DENY IN.*$([regex]::Escape($ip))|$([regex]::Escape($ip)).*DENY IN"))) { continue }
+          if ($admin) {
+            $rows += [pscustomobject]@{ File = $label; Kind = 'missing firewall block'; Do = 'block-ufw'; Orig = "$ip|$dirName"; Status = 'detected'; Line = ''; Where = '' }
+          } else {
+            $rows += [pscustomobject]@{ File = $label; Kind = 'missing firewall block'; Do = 'none'; Orig = ''; Status = 'left'; Line = 'Missing. Run this with sudo to add it.'; Where = '' }
+          }
+        }
+      }
+    }
   } else {
     $admin = Test-IsAdmin
     $serverNo = 0
@@ -472,7 +535,8 @@ foreach ($row in $rows) {
       'scripts' { 'On YES: removes the malicious hook from package.json scripts.' }
       'untail'  { 'On YES: trims the hidden payload from the end of the file.' }
       'purge'   { if ($row.Kind -like 'built output*') { 'On YES: deletes this build output. Rebuild it before you run or deploy.' } else { 'On YES: deletes this build cache. The project rebuilds it on its next run.' } }
-      'block'   { 'On YES: adds a Windows Firewall block rule.' }
+      'block'     { 'On YES: adds a Windows Firewall block rule.' }
+      'block-ufw' { 'On YES: adds a ufw firewall block rule.' }
       default   { '' }
     }
     $row.Line = if ($plan) { "Detected ($($row.Kind)). $plan" } else { "Detected ($($row.Kind))." }
@@ -510,6 +574,13 @@ foreach ($row in $rows) {
       if (Get-Process -Id $id -ErrorAction SilentlyContinue) { throw 'the process is still running' }
       $row.Status = 'repaired'
       $row.Line = 'Stopped.'
+    } elseif ($row.Do -eq 'block-ufw') {
+      $ip, $dirName = $row.Orig -split '\|'
+      if ($dirName -eq 'Outbound') { & ufw deny out to $ip 2>&1 | Out-Null }
+      else { & ufw deny in from $ip 2>&1 | Out-Null }
+      if ($LASTEXITCODE -ne 0) { throw 'ufw returned an error' }
+      $row.Status = 'repaired'
+      $row.Line = 'Added. ufw now blocks this address.'
     } elseif ($row.Do -eq 'block') {
       $ip, $dirName = $row.Orig -split '\|'
       New-NetFirewallRule -DisplayName "Block PolinRider $ip $dirName" -Direction $dirName -Action Block -RemoteAddress $ip -Profile Any -ErrorAction Stop | Out-Null

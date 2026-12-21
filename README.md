@@ -190,6 +190,19 @@ cd ~/work/the-project
 pwsh -File ~/polinrider-cleaner/polinrider-repo.ps1
 ```
 
+### What the Linux scan checks
+
+- **Folders:** `$HOME`, `/var/www`, `/srv`, and `/opt`, only those that exist. `-AllDrives` uses the same list. System folders (`/proc`, `/sys`, `/dev`, `/run`) are skipped.
+- **Processes and connections:** `ps` and `ss -tunp`. A process connected to a known PolinRider server is listed. Run with `sudo` to see processes owned by other users.
+- **Persistence (report only):** your crontab, `/etc/crontab`, `/etc/cron.d`, `/etc/systemd/system/*.service`, and shell startup files (`~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/.zshrc`). Nothing here is changed.
+- **`-BlockServers`:** adds `ufw` deny rules for the known servers. It needs `ufw` installed and root:
+
+```bash
+sudo pwsh -File ./polinrider-pc.ps1 -AllDrives -BlockServers
+```
+
+Without `sudo`, the firewall row shows as missing and nothing is changed.
+
 ## What the folder scan changes
 
 `node_modules` is not walked. Inside each of those folders, the only file checked is `npm/bin/npm-cli.js`.
