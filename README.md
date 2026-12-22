@@ -306,3 +306,7 @@ git reset --hard origin/main
 Use the branch name you actually work on. A dirty clone is not reset. The GitHub script does not change a dirty working folder. It stores temporary clones in the system temp folder and deletes that folder when the run ends. The same cleanup runs on Windows, macOS, and Linux. The quarantine folder in the home directory is separate and stays where it is.
 
 Do not check out an older infected commit and run `npm start`.
+
+## After a PC or server is clean
+
+If the scan found the dropper or the bot on a machine, rotate your GitHub, npm, and Git logins and tokens. See [AFTER-CLEANUP.md](AFTER-CLEANUP.md) for the step-by-step checklist.
