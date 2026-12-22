@@ -28,9 +28,12 @@ function Get-LocalScanRoots {
     $roots = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName })
     if ($roots.Count -gt 0) { return $roots }
   }
-  $linuxRoots = @((Get-PolinRiderHome), '/var/www', '/srv', '/opt') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+  $homeDir = Get-PolinRiderHome
+  $linuxRoots = @('/home', '/var/www', '/srv', '/opt')
+  if ($homeDir -and -not $homeDir.StartsWith('/home/')) { $linuxRoots = @($homeDir) + $linuxRoots }
+  $linuxRoots = @($linuxRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
   if ($linuxRoots.Count -gt 0) { return @($linuxRoots) }
-  return @((Get-PolinRiderHome))
+  return @($homeDir)
 }
 
 $ScanPaths = @()
@@ -125,6 +128,8 @@ function Get-WantedFiles([string]$root) {
       if ($dirName -eq 'node_modules') {
         $npmCli = Get-NpmCliPath $dir
         if (Test-Path -LiteralPath $npmCli) { $found.Add($npmCli) }
+        $npmLibCli = Get-NpmLibCliPath $dir
+        if (Test-Path -LiteralPath $npmLibCli) { $found.Add($npmLibCli) }
       }
       continue
     }
@@ -312,9 +317,9 @@ foreach ($file in $wanted) {
     }
   } elseif ($name -eq 'main.inz.cjs' -or $name -eq '.npm-ws-runner.js' -or $name -eq '.npm-ws.json') {
     $rows += [pscustomobject]@{ File = $file; Kind = 'payload file'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
-  } elseif ($name -eq 'npm-cli.js') {
+  } elseif ($name -eq 'npm-cli.js' -or ($name -eq 'cli.js' -and $file -match '[\\/]npm[\\/]lib[\\/]cli\.js$')) {
     $text = Read-Text $file
-    if (-not $text -or -not $text.Contains('NPM_WS_SHIM')) { continue }
+    if (-not (Test-HasNpmShim $text)) { continue }
     $rows += [pscustomobject]@{ File = $file; Kind = 'npm starter'; Do = 'unshim'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
   } elseif ($name -eq 'initiate') {
     $text = Read-Text $file
@@ -608,16 +613,16 @@ foreach ($row in $rows) {
       $row.Where = "From: $from`n  Now at: $dest"
     } elseif ($row.Do -eq 'unshim') {
       $text = Read-Text $row.File
-      if (-not $text -or -not $text.Contains('NPM_WS_SHIM')) { throw 'the shim marker is no longer in the file' }
+      if (-not (Test-HasNpmShim $text)) { throw 'the shim marker is no longer in the file' }
       $new = Get-TextWithoutNpmShim $text
       if (-not $new) { throw 'the shim is not the known added block, so the file was left as it is' }
       $usedStub = $false
-      if ($new -notmatch 'require\s*\(') {
+      if ([IO.Path]::GetFileName($row.File) -eq 'npm-cli.js' -and $new -notmatch 'require\s*\(') {
         $lib = Join-Path ([IO.Path]::GetDirectoryName($row.File)) '..\lib\cli.js'
         if (Test-Path -LiteralPath $lib) { $new = $NpmStub; $usedStub = $true }
         else { throw 'the original npm starter is not in the file, and the normal npm folder is missing' }
       }
-      if ($new.Contains('NPM_WS_SHIM')) { throw 'the shim is still in the file' }
+      if (Test-HasNpmShim $new) { throw 'the shim is still in the file' }
       Write-Text $row.File $new
       $row.Status = 'repaired'
       if ($usedStub) {

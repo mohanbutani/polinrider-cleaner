@@ -192,7 +192,7 @@ pwsh -File ~/polinrider-cleaner/polinrider-repo.ps1
 
 ### What the Linux scan checks
 
-- **Folders:** `$HOME`, `/var/www`, `/srv`, and `/opt`, only those that exist. `-AllDrives` uses the same list. System folders (`/proc`, `/sys`, `/dev`, `/run`) are skipped.
+- **Folders:** `$HOME`, `/home`, `/var/www`, `/srv`, and `/opt`, only those that exist. `-AllDrives` uses the same list. System folders (`/proc`, `/sys`, `/dev`, `/run`) are skipped.
 - **Processes and connections:** `ps` and `ss -tunp`. A process connected to a known PolinRider server is listed. Run with `sudo` to see processes owned by other users.
 - **Persistence (report only):** your crontab, `/etc/crontab`, `/etc/cron.d`, `/etc/systemd/system/*.service`, and shell startup files (`~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/.zshrc`). Nothing here is changed.
 - **`-BlockServers`:** adds `ufw` deny rules for the known servers. It needs `ufw` installed and root:
@@ -205,7 +205,7 @@ Without `sudo`, the firewall row shows as missing and nothing is changed.
 
 ## What the folder scan changes
 
-`node_modules` is not walked. Inside each of those folders, the only file checked is `npm/bin/npm-cli.js`.
+`node_modules` is not walked. Inside each of those folders, the only files checked are `npm/bin/npm-cli.js` and `npm/lib/cli.js`.
 
 The running dropper and the `.node_modules` folder in your home folder are checked on every run, whatever `-Path` is.
 
@@ -215,7 +215,7 @@ The running dropper and the `.node_modules` folder in your home folder are check
 | `.node_modules` in your home folder, when it has `.npm-ws-runner.js`, `.npm-ws.json`, `.npm-ws.pid`, or `.npm-ws.log` | Moves the whole folder into `polinrider-manual-quarantine` |
 | `main.js` | Writes the clean copy back when `main.js.inz.orig` beside it still matches |
 | `main.inz.cjs`, `.npm-ws-runner.js`, `.npm-ws.json` | Moves the file into `polinrider-manual-quarantine` in your home folder |
-| `npm/bin/npm-cli.js` | Removes the added `NPM_WS_SHIM` block and leaves the original npm line |
+| `npm/bin/npm-cli.js`, `npm/lib/cli.js` | Removes the added `NPM_WS_SHIM` or `M260630A` block and leaves the original npm code |
 | `initiate` | Moves it when it is the known dropper |
 | `package.json` | Removes a script hook that starts with `node api.js`, `node init`, or `node initiate` |
 | `eslint`, `tailwind`, `postcss`, `next`, `vite` `.config.js` / `.mjs` / `.cjs` / `.ts` / `.mts` / `.cts` | Cuts the code hidden after a long run of tabs on the last line |
@@ -237,6 +237,8 @@ Each infected repo gets one small table: branch, commit, the time GitHub recorde
 - Press Enter to skip.
 
 Only the branches named in that list are committed. The commit author is the logged-in GitHub account, `id+login@users.noreply.github.com`.
+
+### Scan one GitHub repo
 
 Check one repo, or a few:
 

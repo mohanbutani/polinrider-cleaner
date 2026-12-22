@@ -62,6 +62,20 @@ function Get-NpmCliPath([string]$nodeModulesDir) {
   return Join-Rel $nodeModulesDir 'npm/bin/npm-cli.js'
 }
 
+function Get-NpmLibCliPath([string]$nodeModulesDir) {
+  return Join-Rel $nodeModulesDir 'npm/lib/cli.js'
+}
+
+$script:NpmShimMarkers = @('/*NPM_WS_SHIM*/', '/*M260630A*/')
+
+function Test-HasNpmShim([string]$text) {
+  if (-not $text) { return $false }
+  foreach ($m in $script:NpmShimMarkers) {
+    if ($text.Contains($m)) { return $true }
+  }
+  return $false
+}
+
 function Test-InsideSkippedDir([string]$full) {
   return $full -match '[\\/]node_modules[\\/]|[\\/]\.git[\\/]'
 }
@@ -117,8 +131,12 @@ function Remove-HiddenTail([string]$raw) {
 }
 
 function Get-TextWithoutNpmShim([string]$text) {
-  $marker = '/*NPM_WS_SHIM*/'
-  $at = $text.IndexOf($marker)
+  $marker = $null
+  $at = -1
+  foreach ($m in $script:NpmShimMarkers) {
+    $idx = $text.IndexOf($m)
+    if ($idx -ge 0) { $marker = $m; $at = $idx; break }
+  }
   if ($at -lt 0) { return $null }
   $rest = $text.Substring($at + $marker.Length)
   $j = 0
@@ -157,6 +175,6 @@ function Get-TextWithoutNpmShim([string]$text) {
   }
   if ($k -lt $rest.Length -and $rest[$k] -eq ';') { $k++ }
   $new = $text.Substring(0, $at) + $rest.Substring($k)
-  if ($new.Contains('NPM_WS_SHIM')) { return $null }
+  if (Test-HasNpmShim $new) { return $null }
   return $new
 }
