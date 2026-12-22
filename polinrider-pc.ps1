@@ -487,7 +487,7 @@ if ($BlockServers) {
         $serverNo++
         foreach ($dirName in @('Outbound', 'Inbound')) {
           $label = "ufw rule: block known PolinRider server $serverNo, $dirName"
-          if ($ufwOut -and $ufwOut.Contains($ip) -and (($dirName -eq 'Outbound' -and $ufwOut -match "DENY OUT.*$([regex]::Escape($ip))|$([regex]::Escape($ip)).*DENY OUT") -or ($dirName -eq 'Inbound' -and $ufwOut -match "DENY IN.*$([regex]::Escape($ip))|$([regex]::Escape($ip)).*DENY IN"))) { continue }
+          if ($ufwOut -and $ufwOut.Contains($ip) -and (($dirName -eq 'Outbound' -and $ufwOut -match "DENY OUT.*$([regex]::Escape($ip))|$([regex]::Escape($ip)).*DENY OUT") -or ($dirName -eq 'Inbound' -and $ufwOut -match "(?m)DENY(?! OUT)(\s+IN)?\s+$([regex]::Escape($ip))(\s|$)"))) { continue }
           if ($admin) {
             $rows += [pscustomobject]@{ File = $label; Kind = 'missing firewall block'; Do = 'block-ufw'; Orig = "$ip|$dirName"; Status = 'detected'; Line = ''; Where = '' }
           } else {

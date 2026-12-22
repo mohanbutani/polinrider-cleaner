@@ -131,6 +131,33 @@ function Remove-HiddenTail([string]$raw) {
 }
 
 function Get-TextWithoutNpmShim([string]$text) {
+  $new = Get-TextWithoutNpmShimInline $text
+  if ($new) { return $new }
+  return Get-TextWithoutNpmShimLine $text
+}
+
+# The newer variant puts other statements between the marker and the first "(",
+# always on its own line, so whole lines that start with a marker are dropped.
+function Get-TextWithoutNpmShimLine([string]$text) {
+  if (-not $text) { return $null }
+  $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+  $lines = $text -split "\r?\n"
+  $kept = New-Object System.Collections.Generic.List[string]
+  $dropped = 0
+  foreach ($line in $lines) {
+    $trim = $line.TrimStart()
+    $isShim = $false
+    foreach ($m in $script:NpmShimMarkers) { if ($trim.StartsWith($m)) { $isShim = $true; break } }
+    if ($isShim) { $dropped++ } else { $kept.Add($line) }
+  }
+  if ($dropped -eq 0) { return $null }
+  $new = $kept -join $nl
+  if (-not $new.Trim()) { return $null }
+  if (Test-HasNpmShim $new) { return $null }
+  return $new
+}
+
+function Get-TextWithoutNpmShimInline([string]$text) {
   $marker = $null
   $at = -1
   foreach ($m in $script:NpmShimMarkers) {
