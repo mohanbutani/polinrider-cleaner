@@ -190,11 +190,12 @@ cd ~/work/the-project
 pwsh -File ~/polinrider-cleaner/polinrider-repo.ps1
 ```
 
-### What the Linux scan checks
+### What the Linux and macOS scan checks
 
 - **Folders:** `$HOME`, `/home`, `/var/www`, `/srv`, and `/opt`, only those that exist. `-AllDrives` uses the same list. System folders (`/proc`, `/sys`, `/dev`, `/run`) are skipped.
+- **Every user's home folder:** the dropper folder, the bot folder, and the startup files are checked in your home, `/root`, every folder in `/home`, and every folder in `/Users` (macOS). Run with `sudo` so the scan can read the other users' folders. Without it, the folders it cannot read are skipped.
 - **Processes and connections:** `ps` and `ss -tunp`. A process connected to a known PolinRider server is listed. Run with `sudo` to see processes owned by other users.
-- **Persistence (report only):** your crontab, `/etc/crontab`, `/etc/cron.d`, `/etc/systemd/system/*.service`, and shell startup files (`~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/.zshrc`). Nothing here is changed.
+- **Persistence (report only):** your crontab, the other users' crontabs (`/var/spool/cron`, `/usr/lib/cron/tabs` on macOS), `/etc/crontab`, `/etc/cron.d`, `/etc/systemd/system`, each user's `~/.config/systemd/user`, macOS `/Library/LaunchAgents`, `/Library/LaunchDaemons` and each user's `~/Library/LaunchAgents`, and each user's shell startup files (`.bashrc`, `.profile`, `.bash_profile`, `.zshrc`, `.zprofile`). Nothing here is changed.
 - **`-BlockServers`:** adds `ufw` deny rules for the known servers. It needs `ufw` installed and root:
 
 ```bash
@@ -207,21 +208,28 @@ Without `sudo`, the firewall row shows as missing and nothing is changed.
 
 `node_modules` is not walked. Inside each of those folders, the only files checked are `npm/bin/npm-cli.js` and `npm/lib/cli.js`.
 
-The running dropper and the `.node_modules` folder in your home folder are checked on every run, whatever `-Path` is.
+The running dropper, the bot, and the `.node_modules` folder in your home folder are checked on every run, whatever `-Path` is. On Linux and macOS, the other users' home folders are checked too.
+
+### The bot (second stage)
+
+After the first infection, the dropper can download a bot into a hidden folder in your home folder with a random name, for example `.Ld14VB`. The folder holds `runtime.js` and an `injections` folder. Each file in `injections` names a file the bot hooked (for example npm's `lib/cli.js` or an editor's `main.js`), the backup it made next to it (`name.<random>.bak`), and the server it reports to. The scan reads those files, so it finds the hooked files wherever they are and adds that server to the firewall list for `-BlockServers`.
 
 | File | What YES does |
 | --- | --- |
-| A running `node` that runs `.npm-ws-runner.js`, whose id is in `.npm-ws.pid`, or that is connected to a PolinRider server | Stops it first, so it cannot write the files back |
-| `.node_modules` in your home folder, when it has `.npm-ws-runner.js`, `.npm-ws.json`, `.npm-ws.pid`, or `.npm-ws.log` | Moves the whole folder into `polinrider-manual-quarantine` |
+| A running `node` that runs `.npm-ws-runner.js`, whose id is in `.npm-ws.pid`, that runs a bot `runtime.js` from a hidden home folder, or that is connected to a PolinRider server | Stops it first, so it cannot write the files back |
+| `.node_modules` in your home folder, when it has `.npm-ws-runner.js`, `.npm-ws.json`, `.npm-ws.pid`, or `.npm-ws.log`, or when its `package.json` lists only `socket.io-client` and `axios` (the dropper's tools) | Moves the whole folder into `polinrider-manual-quarantine` |
+| Bot folder: a hidden home folder with `runtime.js` and `injections` | Moves the whole folder into `polinrider-manual-quarantine` |
 | `main.js` | Writes the clean copy back when `main.js.inz.orig` beside it still matches |
+| A file the bot hooked (it starts `runtime.js`), other than npm | Writes the clean `name.<random>.bak` beside it back. With no clean backup, it is listed for a reinstall of that app |
 | `main.inz.cjs`, `.npm-ws-runner.js`, `.npm-ws.json` | Moves the file into `polinrider-manual-quarantine` in your home folder |
-| `npm/bin/npm-cli.js`, `npm/lib/cli.js` | Removes the added `NPM_WS_SHIM` or `M260630A` block and leaves the original npm code |
+| `npm/bin/npm-cli.js`, `npm/lib/cli.js` | Removes the bot launcher block at the top and the `NPM_WS_SHIM` or `M260630A` block, and leaves the original npm code. A shape it does not know is left as it is |
+| The bot's infected backup of npm (`cli.js.<random>.bak`) | Moves it into `polinrider-manual-quarantine` |
 | `initiate` | Moves it when it is the known dropper |
 | `package.json` | Removes a script hook that starts with `node api.js`, `node init`, or `node initiate` |
 | `eslint`, `tailwind`, `postcss`, `next`, `vite` `.config.js` / `.mjs` / `.cjs` / `.ts` / `.mts` / `.cts` | Cuts the code hidden after a long run of tabs on the last line |
 | Build caches (`.next`, `.nuxt`, `.output`, `.turbo`, `.svelte-kit`, `.parcel-cache`, `.angular`, `.astro`, `.cache`, `node_modules/.cache`, `node_modules/.vite`) that sit directly in a project folder (one with a `package.json`) of a project that had the payload, or that hold a compiled copy of it | Deletes the cache folder. The project rebuilds it on its next run. A `.cache` folder elsewhere, such as your home folder, is never deleted. `dist`, `build`, and `out` directly in that project folder are deleted too. Rebuild them before you run or deploy |
 | Other `.js`, `.mjs`, `.cjs`, `.json`, `.cmd`, `.bat`, `.vbs`, `.sh` files that name a PolinRider server or the payload key | Lists them and leaves them as they are. Check those by hand |
-| A startup entry, Startup folder item, or scheduled task that runs `.npm-ws-runner.js` or something in `.node_modules` (Windows) | Lists it and leaves it as it is. Remove it by hand, or the dropper starts again after a restart |
+| A startup entry, Startup folder item, or scheduled task that runs `.npm-ws-runner.js`, something in `.node_modules`, or a bot `runtime.js` (Windows) | Lists it and leaves it as it is. Remove it by hand, or the dropper starts again after a restart |
 | Firewall rules, with `-BlockServers` | Adds `Block PolinRider <address> Outbound` and `Inbound` for each known server that has no rule yet |
 
 Leave the quarantine folder where it is. Do not copy those files back.

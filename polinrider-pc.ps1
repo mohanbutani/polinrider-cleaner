@@ -87,9 +87,15 @@ $ConfigName = '^(eslint|tailwind|postcss|next|vite)\.config\.(mjs|js|cjs|ts|mts|
 # Build caches that the tools always rebuild. dist, build, and out are reported only, because some projects commit them.
 $CacheNames = @('.next', '.nuxt', '.output', '.turbo', '.svelte-kit', '.parcel-cache', '.angular', '.astro', '.cache')
 $ScriptExt = '^\.(js|mjs|cjs|json|cmd|bat|vbs|sh)$'
-$DropDir = Join-Path (Get-PolinRiderHome) '.node_modules'
 $DropMarks = @('.npm-ws-runner.js', '.npm-ws.json', '.npm-ws.pid', '.npm-ws.log')
 $OnWindows = ($env:OS -eq 'Windows_NT')
+# The dropper and the bot live in the home folder of whoever ran the infected project. On a server
+# that can be root or any other user, so every home folder this run can read is checked.
+$AllHomes = @(Get-PolinRiderHome)
+if (-not $OnWindows) {
+  $AllHomes += @('/root') + @(Get-ChildItem -LiteralPath '/home', '/Users' -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+}
+$AllHomes = @($AllHomes | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container -ErrorAction SilentlyContinue) } | Select-Object -Unique)
 
 $skipDir = @{
   'node_modules' = $true
@@ -238,11 +244,14 @@ function Get-AllProcesses {
 function Get-DropperProcesses {
   $why = @{}
   $all = Get-AllProcesses
+  $homesRe = (@($AllHomes | ForEach-Object { [regex]::Escape($_.Replace('\', '/').TrimEnd('/').ToLowerInvariant()) }) -join '|')
+  $botRe = '(' + $homesRe + ')/\.[a-z0-9]{4,12}/runtime\.js'
   foreach ($p in $all) {
     if ($p.Cmd -match 'npm-ws-runner') { $why[$p.Id] = 'runs .npm-ws-runner.js' }
+    elseif ($p.Name -match '^node(\.exe)?$' -and $p.Cmd.Replace('\', '/').ToLowerInvariant() -match $botRe) { $why[$p.Id] = 'runs the PolinRider bot runtime.js' }
   }
-  $pidFile = Join-Path $DropDir '.npm-ws.pid'
-  if (Test-Path -LiteralPath $pidFile) {
+  foreach ($pidFile in @($AllHomes | ForEach-Object { Join-Path (Join-Path $_ '.node_modules') '.npm-ws.pid' })) {
+    if (-not (Test-Path -LiteralPath $pidFile)) { continue }
     $n = 0
     if ([int]::TryParse(((Read-Text $pidFile) + '').Trim(), [ref]$n)) {
       $p = $all | Where-Object { $_.Id -eq $n -and $_.Name -match '^node(\.exe)?$' }
@@ -267,6 +276,30 @@ function Get-DropperProcesses {
     $p = $all | Where-Object { $_.Id -eq $id } | Select-Object -First 1
     [pscustomobject]@{ Id = $id; Name = $(if ($p) { $p.Name } else { '?' }); Cmd = $(if ($p) { $p.Cmd } else { '' }); Why = $why[$id] }
   }
+}
+
+# A file the bot hooked: the npm starter is repaired in place. Any other file is put back from a
+# clean backup beside it (name.<random>.bak), or listed for a reinstall when there is none.
+function Get-BotHookRow([string]$file) {
+  $name = [IO.Path]::GetFileName($file)
+  $text = Read-Text $file
+  if (-not $text) { return $null }
+  if ($name -eq 'npm-cli.js' -or ($name -eq 'cli.js' -and $file -match '[\\/]npm[\\/]lib[\\/]cli\.js$')) {
+    if ((Test-HasNpmShim $text) -or (Test-HasBotLauncher $text)) {
+      return [pscustomobject]@{ File = $file; Kind = 'npm starter'; Do = 'unshim'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
+    }
+    return $null
+  }
+  if (-not (Test-HasBotLauncher $text)) { return $null }
+  $dir = [IO.Path]::GetDirectoryName($file)
+  $bak = @(Get-ChildItem -LiteralPath $dir -Filter "$name.*.bak" -File -Force -ErrorAction SilentlyContinue | Where-Object {
+      $b = Read-Text $_.FullName
+      $b -and $b.Length -gt ($text.Length / 2) -and -not (Test-HasBotLauncher $b) -and -not (Test-HasNpmShim $b) -and -not $b.StartsWith('import{createRequire as __inzCR}')
+    } | Select-Object -First 1)
+  if ($bak.Count -gt 0) {
+    return [pscustomobject]@{ File = $file; Kind = 'startup file hooked by the bot'; Do = 'copyback'; Orig = $bak[0].FullName; Status = 'detected'; Line = ''; Where = '' }
+  }
+  return [pscustomobject]@{ File = $file; Kind = 'startup file hooked by the bot'; Do = 'none'; Orig = ''; Status = 'left'; Line = 'Detected. Left as it is. It starts the PolinRider bot, and no clean copy is beside it, so this app needs a reinstall.'; Where = '' }
 }
 
 function Test-IsAdmin {
@@ -297,6 +330,11 @@ foreach ($file in $wanted) {
   $name = [IO.Path]::GetFileName($file)
   if ($name -eq 'main.js') {
     $text = Read-Text $file
+    if ($text -and (Test-HasBotLauncher $text)) {
+      $hookRow = Get-BotHookRow $file
+      if ($hookRow) { $rows += $hookRow }
+      continue
+    }
     if (-not $text -or $text.Length -lt 20 -or -not $text.StartsWith('import{createRequire as __inzCR}')) { continue }
     $orig = Join-Path ([IO.Path]::GetDirectoryName($file)) 'main.js.inz.orig'
     $canRestore = $false
@@ -318,9 +356,8 @@ foreach ($file in $wanted) {
   } elseif ($name -eq 'main.inz.cjs' -or $name -eq '.npm-ws-runner.js' -or $name -eq '.npm-ws.json') {
     $rows += [pscustomobject]@{ File = $file; Kind = 'payload file'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
   } elseif ($name -eq 'npm-cli.js' -or ($name -eq 'cli.js' -and $file -match '[\\/]npm[\\/]lib[\\/]cli\.js$')) {
-    $text = Read-Text $file
-    if (-not (Test-HasNpmShim $text)) { continue }
-    $rows += [pscustomobject]@{ File = $file; Kind = 'npm starter'; Do = 'unshim'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
+    $hookRow = Get-BotHookRow $file
+    if ($hookRow) { $rows += $hookRow }
   } elseif ($name -eq 'initiate') {
     $text = Read-Text $file
     if (-not $text -or $text.Length -lt 8000) { continue }
@@ -406,19 +443,62 @@ if ($purgeKeys.Count -gt 0) {
 
 Write-Dim 'Checking running processes and startup entries...'
 $front = @()
+# The bot: a hidden home folder with runtime.js and an injections folder. Each injections\*.json
+# names a file it hooked and the server it reports to, so those are checked wherever they are.
+$botHooks = @()
+$botBackups = @()
+foreach ($botDir in @($AllHomes | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -Force -ErrorAction SilentlyContinue })) {
+  if (-not $botDir.Name.StartsWith('.')) { continue }
+  $injDir = Join-Path $botDir.FullName 'injections'
+  if (-not (Test-Path -LiteralPath (Join-Path $botDir.FullName 'runtime.js') -PathType Leaf) -or -not (Test-Path -LiteralPath $injDir -PathType Container)) { continue }
+  foreach ($j in @(Get-ChildItem -LiteralPath $injDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+    try { $info = Get-Content -LiteralPath $j.FullName -Raw | ConvertFrom-Json } catch { continue }
+    foreach ($h in @($info.hookPath, $info.stubPath)) { if ($h -and $botHooks -notcontains "$h") { $botHooks += "$h" } }
+    if ($info.backupPath -and $botBackups -notcontains "$($info.backupPath)") { $botBackups += "$($info.backupPath)" }
+    $ipMatch = [regex]::Match("$($info.botScriptUrl)", '\b(\d{1,3}\.){3}\d{1,3}\b')
+    if ($ipMatch.Success -and $script:PolinRiderServers -notcontains $ipMatch.Value) { $script:PolinRiderServers += $ipMatch.Value }
+  }
+  $front += [pscustomobject]@{ File = $botDir.FullName; Kind = 'PolinRider bot folder, has runtime.js and injections'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
+  $rows = @($rows | Where-Object { -not (Test-UnderPath $botDir.FullName $_.File) })
+}
+foreach ($h in $botHooks) {
+  if (-not (Test-Path -LiteralPath $h -PathType Leaf)) { continue }
+  if (@($rows | Where-Object { $_.File -eq $h }).Count -gt 0) { continue }
+  $hookRow = Get-BotHookRow $h
+  if ($hookRow) { $rows += $hookRow }
+}
+foreach ($b in $botBackups) {
+  if (-not (Test-Path -LiteralPath $b -PathType Leaf)) { continue }
+  $bt = Read-Text $b
+  if ((Test-HasNpmShim $bt) -or (Test-HasBotLauncher $bt)) {
+    $rows += [pscustomobject]@{ File = $b; Kind = 'infected backup left by the bot'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
+  }
+}
 foreach ($p in @(Get-DropperProcesses)) {
   $front += [pscustomobject]@{ File = "process $($p.Id) $($p.Name)"; Kind = "running dropper, $($p.Why)"; Do = 'stop'; Orig = "$($p.Id)"; Status = 'detected'; Line = ''; Where = (Format-CmdPreview $p.Cmd) }
 }
-if (Test-Path -LiteralPath $DropDir) {
+foreach ($DropDir in @($AllHomes | ForEach-Object { Join-Path $_ '.node_modules' })) {
+  if (-not (Test-Path -LiteralPath $DropDir -PathType Container)) { continue }
   $marked = @($DropMarks | Where-Object { Test-Path -LiteralPath (Join-Path $DropDir $_) })
+  $dropPkg = Read-Text (Join-Path $DropDir 'package.json')
+  $toolsOnly = $false
+  if ($dropPkg) {
+    try {
+      $deps = @((ConvertFrom-Json $dropPkg).dependencies.PSObject.Properties | ForEach-Object { $_.Name })
+      $toolsOnly = ($deps.Count -gt 0 -and $deps -contains 'socket.io-client' -and @($deps | Where-Object { $_ -notin @('socket.io-client', 'axios') }).Count -eq 0)
+    } catch { }
+  }
   if ($marked.Count -gt 0) {
     $front += [pscustomobject]@{ File = $DropDir; Kind = "dropper folder, has $($marked -join ', ')"; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
+    $rows = @($rows | Where-Object { -not (Test-UnderPath $DropDir $_.File) })
+  } elseif ($toolsOnly) {
+    $front += [pscustomobject]@{ File = $DropDir; Kind = 'dropper folder, still has the tools it talks to its server with (socket.io-client, axios)'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
     $rows = @($rows | Where-Object { -not (Test-UnderPath $DropDir $_.File) })
   }
 }
 # Whatever starts the dropper again after a restart. These are listed only, never changed.
 if ($OnWindows) {
-  $persistRe = 'npm-ws|\.node_modules[\\/]'
+  $persistRe = 'npm-ws|\.node_modules[\\/]|[\\/]\.[A-Za-z0-9]{4,12}[\\/]runtime\.js'
   $persistLine = 'Detected. Left as it is. It starts the dropper. Remove it by hand.'
   foreach ($key in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
       'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce')) {
@@ -452,7 +532,7 @@ if ($OnWindows) {
     }
   }
 } else {
-  $persistRe = 'npm-ws|\.node_modules[\\/]'
+  $persistRe = 'npm-ws|\.node_modules[\\/]|[\\/]\.[A-Za-z0-9]{4,12}[\\/]runtime\.js'
   $persistLine = 'Detected. Left as it is. It starts the dropper. Remove it by hand.'
   if (Get-Command crontab -ErrorAction SilentlyContinue) {
     foreach ($line in @(& crontab -l 2>$null)) {
@@ -461,10 +541,15 @@ if ($OnWindows) {
       }
     }
   }
+  # Other users' crontabs (Linux and macOS spool folders), system and per-user systemd services,
+  # macOS LaunchAgents and LaunchDaemons, and each user's shell profile.
+  $persistDirs = @('/etc/cron.d', '/var/spool/cron/crontabs', '/var/spool/cron', '/usr/lib/cron/tabs', '/etc/systemd/system',
+    '/Library/LaunchAgents', '/Library/LaunchDaemons') +
+    @($AllHomes | ForEach-Object { Join-Path $_ '.config/systemd/user'; Join-Path $_ 'Library/LaunchAgents' })
   $linuxPersistFiles = @('/etc/crontab') +
-    @(Get-ChildItem -LiteralPath '/etc/cron.d' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) +
-    @(Get-ChildItem -LiteralPath '/etc/systemd/system' -Filter '*.service' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) +
-    @('.bashrc', '.profile', '.bash_profile', '.zshrc' | ForEach-Object { Join-Path (Get-PolinRiderHome) $_ })
+    @($persistDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } }) +
+    @($AllHomes | ForEach-Object { $h = $_; '.bashrc', '.profile', '.bash_profile', '.zshrc', '.zprofile' | ForEach-Object { Join-Path $h $_ } })
+  $linuxPersistFiles = @($linuxPersistFiles | Select-Object -Unique)
   foreach ($pf in $linuxPersistFiles) {
     if (-not $pf -or -not (Test-Path -LiteralPath $pf -PathType Leaf)) { continue }
     $pt = Read-Text $pf
@@ -536,7 +621,8 @@ foreach ($row in $rows) {
       'stop'    { 'On YES: stops this process.' }
       'move'    { 'On YES: moves it to quarantine.' }
       'restore' { 'On YES: restores the clean backup over this file. Close the editor first.' }
-      'unshim'  { 'On YES: removes the added npm shim.' }
+      'unshim'  { 'On YES: removes the code PolinRider added to npm and keeps the original npm code.' }
+      'copyback' { 'On YES: writes the clean backup beside it back over this file. Close that app first.' }
       'scripts' { 'On YES: removes the malicious hook from package.json scripts.' }
       'untail'  { 'On YES: trims the hidden payload from the end of the file.' }
       'purge'   { if ($row.Kind -like 'built output*') { 'On YES: deletes this build output. Rebuild it before you run or deploy.' } else { 'On YES: deletes this build cache. The project rebuilds it on its next run.' } }
@@ -611,24 +697,34 @@ foreach ($row in $rows) {
       $row.Status = 'repaired'
       $row.Line = 'Removed from the original place. It was moved, not deleted.'
       $row.Where = "From: $from`n  Now at: $dest"
+    } elseif ($row.Do -eq 'copyback') {
+      $live = Read-Text $row.File
+      if (-not (Test-HasBotLauncher $live)) { throw 'the bot hook is no longer in the file' }
+      $good = Read-Text $row.Orig
+      if (-not $good -or (Test-HasBotLauncher $good) -or (Test-HasNpmShim $good)) { throw 'the backup beside it is not clean, so the file was left as it is' }
+      Copy-Item -LiteralPath $row.Orig -Destination $row.File -Force -ErrorAction Stop
+      if (Test-HasBotLauncher (Read-Text $row.File)) { throw 'the bot hook is still in the file' }
+      $row.Status = 'repaired'
+      $row.Line = 'Repaired in place. The clean backup was written back over this file.'
+      $row.Where = "Changed: $($row.File)`n  From backup: $($row.Orig)"
     } elseif ($row.Do -eq 'unshim') {
       $text = Read-Text $row.File
-      if (-not (Test-HasNpmShim $text)) { throw 'the shim marker is no longer in the file' }
-      $new = Get-TextWithoutNpmShim $text
-      if (-not $new) { throw 'the shim is not the known added block, so the file was left as it is' }
+      if (-not ((Test-HasNpmShim $text) -or (Test-HasBotLauncher $text))) { throw 'the added code is no longer in the file' }
+      $new = Get-CleanNpmStarter $text
+      if (-not $new) { throw 'the added code is not in a known shape, so the file was left as it is' }
       $usedStub = $false
       if ([IO.Path]::GetFileName($row.File) -eq 'npm-cli.js' -and $new -notmatch 'require\s*\(') {
         $lib = Join-Path ([IO.Path]::GetDirectoryName($row.File)) '..\lib\cli.js'
         if (Test-Path -LiteralPath $lib) { $new = $NpmStub; $usedStub = $true }
         else { throw 'the original npm starter is not in the file, and the normal npm folder is missing' }
       }
-      if (Test-HasNpmShim $new) { throw 'the shim is still in the file' }
+      if ((Test-HasNpmShim $new) -or (Test-HasBotLauncher $new)) { throw 'the added code is still in the file' }
       Write-Text $row.File $new
       $row.Status = 'repaired'
       if ($usedStub) {
         $row.Line = 'Repaired in place. The added shim was replaced with the normal npm starter.'
       } else {
-        $row.Line = 'Repaired in place. The added shim was removed. The original npm starter was left in place.'
+        $row.Line = 'Repaired in place. The code PolinRider added was removed. The original npm code was left in place.'
       }
       $row.Where = "Changed: $($row.File)"
     } elseif ($row.Do -eq 'scripts') {

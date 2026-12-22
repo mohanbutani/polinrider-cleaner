@@ -20,8 +20,8 @@ $script:PolinRiderPcHook = 'node (api\.js|init(iate)?) &&'
 $script:PolinRiderRepoHook = 'node api\.js|node init(iate)? &&'
 # XOR key in the config-file payload and in .npm-ws-runner.js.
 $script:PolinRiderXorKey = 'q4FZkxX{!h,Sr3=@'
-# Servers the droppers download from.
-$script:PolinRiderServers = @('95.135.181.84', '95.135.181.103')
+# Servers the droppers download from, and the server the bot (runtime.js) reports to.
+$script:PolinRiderServers = @('95.135.181.84', '95.135.181.103', '194.11.226.162')
 
 function Get-PolinRiderHome {
   if ($env:USERPROFILE) { return $env:USERPROFILE }
@@ -74,6 +74,34 @@ function Test-HasNpmShim([string]$text) {
     if ($text.Contains($m)) { return $true }
   }
   return $false
+}
+
+# The bot that the dropper installs later lives in a hidden home folder as runtime.js.
+# Each file it hooks starts it with a hidden, detached node process.
+$script:BotRuntimeRe = '__bsNode\(|spawn\([^;]{0,300}[\\/]\.[A-Za-z0-9]{4,12}[\\/]runtime\.js'
+
+function Test-HasBotLauncher([string]$text) {
+  if (-not $text) { return $false }
+  return [bool]($text -match $script:BotRuntimeRe)
+}
+
+# The bot puts its launcher block at the very top of the npm starter, before the original code.
+function Get-TextWithoutBotLauncher([string]$text) {
+  if (-not (Test-HasBotLauncher $text)) { return $text }
+  $m = [regex]::Match($text, '^\s*void\s*\(\s*async\s*\(\s*\)\s*=>\s*\{\s*const\s+cp\s*=\s*await\s+import\(\s*[''"]node:child_process[''"]\s*\)\s*;[\s\S]*?cp\.spawn\(\s*__bsNode\(\)\s*,\s*\[[^\]]*\]\s*,\s*\{[^}]*\}\s*\)\s*\.unref\(\)\s*;\s*\}\s*\)\s*\(\s*\)\s*;[ \t]*\r?\n?')
+  if (-not $m.Success) { return $null }
+  $new = $text.Substring($m.Length)
+  if (Test-HasBotLauncher $new) { return $null }
+  return $new
+}
+
+# Removes both the bot launcher and the npm shim. Returns $null when either is not in a known shape.
+function Get-CleanNpmStarter([string]$text) {
+  $new = Get-TextWithoutBotLauncher $text
+  if ($null -eq $new) { return $null }
+  if (Test-HasNpmShim $new) { $new = Get-TextWithoutNpmShim $new }
+  if (-not $new -or (Test-HasNpmShim $new) -or (Test-HasBotLauncher $new)) { return $null }
+  return $new
 }
 
 function Test-InsideSkippedDir([string]$full) {
@@ -136,8 +164,8 @@ function Get-TextWithoutNpmShim([string]$text) {
   return Get-TextWithoutNpmShimLine $text
 }
 
-# The newer variant puts other statements between the marker and the first "(",
-# always on its own line, so whole lines that start with a marker are dropped.
+# Last resort: a whole line that starts with a marker is dropped, but only when that line
+# is a complete statement on its own. A shim that runs on over more lines is left alone.
 function Get-TextWithoutNpmShimLine([string]$text) {
   if (-not $text) { return $null }
   $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -148,7 +176,12 @@ function Get-TextWithoutNpmShimLine([string]$text) {
     $trim = $line.TrimStart()
     $isShim = $false
     foreach ($m in $script:NpmShimMarkers) { if ($trim.StartsWith($m)) { $isShim = $true; break } }
-    if ($isShim) { $dropped++ } else { $kept.Add($line) }
+    if ($isShim) {
+      $opens = ([regex]::Matches($trim, '\(')).Count
+      $closes = ([regex]::Matches($trim, '\)')).Count
+      if ($opens -ne $closes -or -not $trim.TrimEnd().EndsWith(';')) { return $null }
+      $dropped++
+    } else { $kept.Add($line) }
   }
   if ($dropped -eq 0) { return $null }
   $new = $kept -join $nl
@@ -166,6 +199,12 @@ function Get-TextWithoutNpmShimInline([string]$text) {
   }
   if ($at -lt 0) { return $null }
   $rest = $text.Substring($at + $marker.Length)
+  # The newer variant sets a few globals before the wrapped function.
+  $pre = [regex]::Match($rest, '^(\s*global(\[\s*(''[^'']*''|"[^"]*")\s*\]|\.[A-Za-z_$][\w$]*)\s*=\s*(''[^'']*''|"[^"]*"|[\w.$]+)\s*;)*')
+  $rest = $rest.Substring($pre.Length)
+  # The blank padding in front of the marker on the same line goes too.
+  $cut = $at
+  while ($cut -gt 0 -and ($text[$cut - 1] -eq ' ' -or $text[$cut - 1] -eq "`t")) { $cut-- }
   $j = 0
   while ($j -lt $rest.Length -and [char]::IsWhiteSpace($rest[$j])) { $j++ }
   if ($j -ge $rest.Length -or $rest[$j] -ne '(') { return $null }
@@ -201,7 +240,7 @@ function Get-TextWithoutNpmShimInline([string]$text) {
     break
   }
   if ($k -lt $rest.Length -and $rest[$k] -eq ';') { $k++ }
-  $new = $text.Substring(0, $at) + $rest.Substring($k)
+  $new = $text.Substring(0, $cut) + $rest.Substring($k)
   if (Test-HasNpmShim $new) { return $null }
   return $new
 }
