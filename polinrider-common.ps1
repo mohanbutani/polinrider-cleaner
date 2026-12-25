@@ -112,6 +112,16 @@ function Test-FontDump([string]$full) {
   return $full -match '[\\/]public[\\/]fonts[\\/]fa-(brands|regular|solid)-'
 }
 
+# VS Code runs a task marked "runOn": "folderOpen" as soon as the folder opens, with no click needed.
+# PolinRider uses that to start its eslint-check launcher, or to download a script and pipe it into a shell.
+# A normal tasks.json (build, test, dev server) does not match either form.
+function Test-VscodeLauncherTask([string]$text) {
+  if (-not $text -or $text -notmatch '"runOn"\s*:\s*"folderOpen"') { return $false }
+  if ($text -match 'eslint-check|node\s+\.vscode[/\\]eslint') { return $true }
+  if ($text -match '(curl|wget|Invoke-WebRequest|iwr|irm)[^\r\n"]{0,300}\|\s*(sh|bash|cmd|powershell|pwsh)\b') { return $true }
+  return $false
+}
+
 # Antivirus and indexers hold a new file open for a moment, so one failed write is retried for about 5 seconds.
 function Add-FileLine([string]$path, [string]$line) {
   for ($try = 1; $try -le 20; $try++) {

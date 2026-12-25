@@ -15,8 +15,16 @@ param(
   [switch]$AllDrives,
   [switch]$Apply,
   [switch]$BlockServers,
-  [string]$ReportFile
+  [string]$ReportFile,
+  [Parameter(ValueFromRemainingArguments = $true)]
+  [string[]]$Extra
 )
+
+# Words that are not a known option stop the run, so they are never taken as a folder or report path.
+if ($Extra -and $Extra.Count -gt 0) {
+  Write-Host ("Unexpected text on the command line: {0}. Nothing was changed." -f ($Extra -join ' ')) -ForegroundColor Red
+  exit 2
+}
 
 . (Join-Path $PSScriptRoot 'polinrider-common.ps1')
 
@@ -71,6 +79,15 @@ if ($AllDrives) {
 $ScanLabel = $ScanPaths -join ', '
 
 if ($ReportFile) {
+  # An existing file is only replaced when it is a report from this script. Anything else is kept.
+  $reportFull = [IO.Path]::GetFullPath($ReportFile)
+  if (Test-Path -LiteralPath $reportFull -PathType Leaf) {
+    $head = (Get-Content -LiteralPath $reportFull -TotalCount 5 -ErrorAction SilentlyContinue) -join "`n"
+    if ($head -notmatch 'PowerShell transcript start') {
+      Write-Bad "Not writing the report. $reportFull already exists and is not a report from this script. Nothing was changed."
+      exit 2
+    }
+  }
   try {
     $reportDir = Split-Path -Parent $ReportFile
     if ($reportDir -and -not (Test-Path -LiteralPath $reportDir)) { New-Item -ItemType Directory -Path $reportDir -Force | Out-Null }
@@ -376,6 +393,9 @@ foreach ($file in $wanted) {
     } elseif ($text.Contains($script:PolinRiderXorKey) -or (Test-HasServer $text)) {
       $rows += [pscustomobject]@{ File = $file; Kind = 'config file'; Do = 'none'; Orig = ''; Status = 'left'; Line = 'Detected. Left as it is. The payload key or a server address is in this file, but not in the known place at the end.'; Where = '' }
     }
+  } elseif ($name -eq 'tasks.json' -and [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($file)) -eq '.vscode' -and (Test-VscodeLauncherTask (Read-Text $file))) {
+    # Only this one file is moved. The project it belongs to stays as it is.
+    $rows += [pscustomobject]@{ File = $file; Kind = 'VS Code task that starts when the folder opens (PolinRider launcher)'; Do = 'move'; Orig = ''; Status = 'detected'; Line = ''; Where = '' }
   } else {
     $text = Read-Text $file
     if (-not $text -or -not ($text.Contains($script:PolinRiderXorKey) -or (Test-HasServer $text))) { continue }

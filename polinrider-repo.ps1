@@ -258,7 +258,7 @@ function Test-RefInfected([string]$ref) {
   foreach ($p in @('.vscode/eslint', '.vscode/eslint-check.cmd', '.vscode/eslint-check.sh', '.vscode/tasks.json')) {
     if ($files -contains $p) {
       $c = git show "${ref}:${p}" 2>$null | Out-String
-      if ($c -match 'child_process|node \.vscode[/\\]eslint|eslint-check\.(cmd|sh)') { return $true }
+      if ($c -match 'child_process|node \.vscode[/\\]eslint|eslint-check\.(cmd|sh)' -or (Test-VscodeLauncherTask $c)) { return $true }
     }
   }
   $ignores = $files | Where-Object { $_ -match '(^|/)\.gitignore$' }
@@ -429,11 +429,11 @@ function Repair-WorkingTree {
   $tasks = Join-Rel (Get-Location) '.vscode/tasks.json'
   if (Test-Path $tasks) {
     $raw = Get-Content -LiteralPath $tasks -Raw -ErrorAction SilentlyContinue
-    if ($raw -match 'eslint-check\.(cmd|sh)' -and $raw -match 'folderOpen') {
+    if (Test-VscodeLauncherTask $raw) {
+      # Only this one file. Do not set $vscodeDropper here, so the project's other .vscode files are kept.
       if (Remove-WorkFile $tasks) {
         Write-Ok '  deleted .vscode/tasks.json (folder-open launcher)'
         $changed = $true
-        $vscodeDropper = $true
       }
     }
   }

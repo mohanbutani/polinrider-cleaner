@@ -225,6 +225,7 @@ After the first infection, the dropper can download a bot into a hidden folder i
 | `npm/bin/npm-cli.js`, `npm/lib/cli.js` | Removes the bot launcher block at the top and the `NPM_WS_SHIM` or `M260630A` block, and leaves the original npm code. A shape it does not know is left as it is |
 | The bot's infected backup of npm (`cli.js.<random>.bak`) | Moves it into `polinrider-manual-quarantine` |
 | `initiate` | Moves it when it is the known dropper |
+| `.vscode/tasks.json` that runs when the folder opens (`"runOn": "folderOpen"`) and starts `eslint-check`, `node .vscode/eslint`, or a `curl`/`wget` download piped into a shell | Moves only that `tasks.json` into `polinrider-manual-quarantine`. The project folder and its other files are not touched. Nothing moves until you type `YES` |
 | `package.json` | Removes a script hook that starts with `node api.js`, `node init`, or `node initiate` |
 | `eslint`, `tailwind`, `postcss`, `next`, `vite` `.config.js` / `.mjs` / `.cjs` / `.ts` / `.mts` / `.cts` | Cuts the code hidden after a long run of tabs on the last line |
 | Build caches (`.next`, `.nuxt`, `.output`, `.turbo`, `.svelte-kit`, `.parcel-cache`, `.angular`, `.astro`, `.cache`, `node_modules/.cache`, `node_modules/.vite`) that sit directly in a project folder (one with a `package.json`) of a project that had the payload, or that hold a compiled copy of it | Deletes the cache folder. The project rebuilds it on its next run. A `.cache` folder elsewhere, such as your home folder, is never deleted. `dist`, `build`, and `out` directly in that project folder are deleted too. Rebuild them before you run or deploy |
@@ -288,7 +289,7 @@ The check looks at the latest commit on each branch. A branch is cleaned only wh
 - a JavaScript or TypeScript file whose last line is the long payload
 - a config file (`eslint`, `tailwind`, `postcss`, `next`, `vite`) whose last line hides code after a long run of tabs or spaces, or a JavaScript file that contains the payload key
 - an auth hook that reads `AUTH_API_KEY`, or a committed `AUTH_API_KEY=` line
-- `.vscode/eslint` together with `eslint-check.cmd`, `eslint-check.sh`, and a `tasks.json` that runs them when the folder opens
+- a `.vscode/tasks.json` with `"runOn": "folderOpen"` that runs `eslint-check` or `node .vscode/eslint`, or that pipes a `curl`/`wget` download into `sh`, `bash`, `cmd`, or PowerShell. The branch is shown as infected. Committing it removes only that file
 - these names in `.gitignore`: `temp_auto_push.bat`, `temp_interactive_push.bat`, `branch_structure.json`, `config.bat`
 - Font Awesome files under `public/fonts/fa-brands-*`, `fa-regular-*`, or `fa-solid-*`, and only when that same commit also has another dropper
 
