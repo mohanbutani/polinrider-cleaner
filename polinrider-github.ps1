@@ -266,7 +266,12 @@ function Get-ExistingDir([string]$full, [string]$name) {
   $dirs = @(Join-Path $WorkRoot $name)
   for ($n = 2; $n -le 8; $n++) { $dirs += Join-Path $WorkRoot ($name + '~' + $n) }
   foreach ($dir in $dirs) {
-    if (Test-GitWorktree $dir) { return $dir }
+    if (-not (Test-GitWorktree $dir)) { continue }
+    # Antivirus may have deleted a launcher after the scan. Put the temp clone back on the commit before YES.
+    Push-Location $dir
+    git reset --hard HEAD 2>$null | Out-Null
+    Pop-Location
+    return $dir
   }
   return $null
 }

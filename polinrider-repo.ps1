@@ -218,6 +218,46 @@ function Clear-GitInterrupt {
   git reset --hard HEAD 2>$null | Out-Null
 }
 
+# Read a file from the current commit. Used when the working copy is already gone
+# (antivirus can remove a launcher as soon as git writes it to disk).
+function Get-HeadFileText([string]$rel) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'SilentlyContinue'
+  $text = git show "HEAD:$rel" 2>$null | Out-String
+  $ok = ($global:LASTEXITCODE -eq 0)
+  $ErrorActionPreference = $prev
+  if (-not $ok) { return $null }
+  return $text
+}
+
+function Test-VscodeDropperText([string]$raw) {
+  return [bool]($raw -and ($raw -match 'child_process|node \.vscode[/\\]eslint'))
+}
+
+# True when the only local changes are deletions of malware files that this script would remove.
+# A normal missing tasks.json, or any other edit, is left as "working tree is not clean".
+function Test-DirtyOnlyRemovedMalware {
+  $lines = @(git status --porcelain 2>$null | Where-Object { $_ -and $_.Trim() })
+  if ($lines.Count -eq 0) { return $true }
+  foreach ($line in $lines) {
+    if ($line.Length -lt 4) { return $false }
+    $code = $line.Substring(0, 2)
+    if ($code -notmatch 'D') { return $false }
+    if ($code -match '[^ D]') { return $false }
+    $rel = $line.Substring(3).Trim().Trim('"').Replace('\', '/')
+    if ($rel -eq '.vscode/tasks.json') {
+      if (-not (Test-InfectedVscodeTasks (Get-HeadFileText $rel))) { return $false }
+      continue
+    }
+    if ($rel -in @('.vscode/eslint', '.vscode/eslint-check.cmd', '.vscode/eslint-check.sh')) {
+      if (-not (Test-VscodeDropperText (Get-HeadFileText $rel))) { return $false }
+      continue
+    }
+    return $false
+  }
+  return $true
+}
+
 function Test-RefInfected([string]$ref) {
   $files = git ls-tree -r --name-only $ref 2>$null
   # Dropper is backend/api.js or repo-root api.js - not Next.js pages/api routes.
@@ -255,11 +295,15 @@ function Test-RefInfected([string]$ref) {
     $c = git show "${ref}:${p}" 2>$null | Out-String
     if (Test-TextHasJsPayload $c) { return $true }
   }
-  foreach ($p in @('.vscode/eslint', '.vscode/eslint-check.cmd', '.vscode/eslint-check.sh', '.vscode/tasks.json')) {
+  foreach ($p in @('.vscode/eslint', '.vscode/eslint-check.cmd', '.vscode/eslint-check.sh')) {
     if ($files -contains $p) {
       $c = git show "${ref}:${p}" 2>$null | Out-String
       if ($c -match 'child_process|node \.vscode[/\\]eslint|eslint-check\.(cmd|sh)' -or (Test-VscodeLauncherTask $c)) { return $true }
     }
+  }
+  if ($files -contains '.vscode/tasks.json') {
+    $c = git show "${ref}:.vscode/tasks.json" 2>$null | Out-String
+    if (Test-InfectedVscodeTasks $c) { return $true }
   }
   $ignores = $files | Where-Object { $_ -match '(^|/)\.gitignore$' }
   foreach ($p in $ignores) {
@@ -416,25 +460,41 @@ function Repair-WorkingTree {
   $vscodeDropper = $false
   foreach ($rel in @('.vscode/eslint', '.vscode/eslint-check.cmd', '.vscode/eslint-check.sh')) {
     $path = Join-Rel (Get-Location) $rel
-    if (-not (Test-Path $path)) { continue }
-    $raw = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
-    $dropper = ($raw -match 'child_process|node \.vscode[/\\]eslint')
-    if (-not $dropper) { continue }
-    if (Remove-WorkFile $path) {
-      Write-Ok "  deleted $rel"
-      $changed = $true
-      $vscodeDropper = $true
+    $disk = $null
+    if (Test-Path -LiteralPath $path) {
+      $disk = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
     }
+    # Decide from the commit as well. Antivirus can leave the file on disk but block the read.
+    $dropper = (Test-VscodeDropperText $disk) -or (Test-VscodeDropperText (Get-HeadFileText $rel))
+    if (-not $dropper) { continue }
+    if (Test-Path -LiteralPath $path) {
+      if (-not (Remove-WorkFile $path)) { continue }
+      Write-Ok "  deleted $rel"
+    } else {
+      Write-Ok "  $rel is already gone from disk. The commit will remove it."
+    }
+    $changed = $true
+    $vscodeDropper = $true
   }
-  $tasks = Join-Rel (Get-Location) '.vscode/tasks.json'
-  if (Test-Path $tasks) {
-    $raw = Get-Content -LiteralPath $tasks -Raw -ErrorAction SilentlyContinue
-    if (Test-VscodeLauncherTask $raw) {
-      # Only this one file. Do not set $vscodeDropper here, so the project's other .vscode files are kept.
+  $tasksRel = '.vscode/tasks.json'
+  $tasks = Join-Rel (Get-Location) $tasksRel
+  $tasksDisk = $null
+  if (Test-Path -LiteralPath $tasks) {
+    $tasksDisk = Get-Content -LiteralPath $tasks -Raw -ErrorAction SilentlyContinue
+  }
+  $tasksCommitted = Get-HeadFileText $tasksRel
+  # Only this one file. Do not set $vscodeDropper here, so the project's other .vscode files are kept.
+  if ((Test-InfectedVscodeTasks $tasksDisk) -or (Test-InfectedVscodeTasks $tasksCommitted)) {
+    if (Test-Path -LiteralPath $tasks) {
       if (Remove-WorkFile $tasks) {
         Write-Ok '  deleted .vscode/tasks.json (folder-open launcher)'
         $changed = $true
+      } else {
+        $script:RepairBlocked = $true
       }
+    } else {
+      Write-Ok '  .vscode/tasks.json is already gone from disk. The commit will remove the folder-open launcher.'
+      $changed = $true
     }
   }
   if ($vscodeDropper) {
@@ -593,11 +653,14 @@ if (-not (Git-Ok)) {
 if (Test-Path .git/MERGE_HEAD) { git merge --abort }
 
 $dirty = git status --porcelain
-if ($dirty) {
+if ($dirty -and -not (Test-DirtyOnlyRemovedMalware)) {
   Write-Bad 'Working tree is not clean. Stop.'
   git status -sb
   Save-RunNote 'failed' @() @() @() 'working tree is not clean'
   exit 1
+}
+if ($dirty) {
+  Write-Dim 'infected VS Code launcher files are already missing from disk. Continuing.'
 }
 
 function Invoke-GitFetch {

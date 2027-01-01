@@ -289,7 +289,7 @@ The check looks at the latest commit on each branch. A branch is cleaned only wh
 - a JavaScript or TypeScript file whose last line is the long payload
 - a config file (`eslint`, `tailwind`, `postcss`, `next`, `vite`) whose last line hides code after a long run of tabs or spaces, or a JavaScript file that contains the payload key
 - an auth hook that reads `AUTH_API_KEY`, or a committed `AUTH_API_KEY=` line
-- a `.vscode/tasks.json` with `"runOn": "folderOpen"` that runs `eslint-check` or `node .vscode/eslint`, or that pipes a `curl`/`wget` download into `sh`, `bash`, `cmd`, or PowerShell. The branch is shown as infected. Committing it removes only that file
+- a `.vscode/tasks.json` with `"runOn": "folderOpen"` that runs `eslint-check` or `node .vscode/eslint`, or that pipes a `curl`/`wget` download into `sh`, `bash`, `cmd`, or PowerShell. The branch is shown as infected. Committing it removes only that file. If antivirus already deleted the file from disk, YES still commits that deletion
 - these names in `.gitignore`: `temp_auto_push.bat`, `temp_interactive_push.bat`, `branch_structure.json`, `config.bat`
 - Font Awesome files under `public/fonts/fa-brands-*`, `fa-regular-*`, or `fa-solid-*`, and only when that same commit also has another dropper
 

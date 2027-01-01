@@ -122,6 +122,14 @@ function Test-VscodeLauncherTask([string]$text) {
   return $false
 }
 
+# One rule for the repo scan and the YES cleanup. If the scan flags tasks.json, YES removes that same file.
+function Test-InfectedVscodeTasks([string]$text) {
+  if (-not $text) { return $false }
+  if (Test-VscodeLauncherTask $text) { return $true }
+  if ($text -match 'child_process|node \.vscode[/\\]eslint|eslint-check\.(cmd|sh)') { return $true }
+  return $false
+}
+
 # Antivirus and indexers hold a new file open for a moment, so one failed write is retried for about 5 seconds.
 function Add-FileLine([string]$path, [string]$line) {
   for ($try = 1; $try -le 20; $try++) {
